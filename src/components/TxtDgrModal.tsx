@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AGENTE_RETENCION } from '../constants';
 import { fetchRetentionsByPeriodFromSheets } from '../services/appsScript';
 import { RetentionRecord } from '../types';
 import { extractYearMonth, formatCurrency, formatDateDDMMYYYY } from '../utils/formatters';
@@ -45,31 +44,119 @@ const MONTH_NAMES = [
   'Diciembre'
 ];
 
-function buildDgrTxtLine(r: RetentionRecord): string {
-  const cuitClean = (r.cuit || '').replace(/[^0-9]/g, '').padStart(11, '0').substring(0, 11);
-  const fechaStr = formatDateDDMMYYYY(r.date || r.fecha);
-  const ptoVta = '0001';
-  const parsedNum = parseInt(String(r.retentionNumber || '').replace(/[^0-9]/g, ''), 10);
-  const numSource = !isNaN(parsedNum) && parsedNum > 0 ? parsedNum : r.id || 0;
-  const numComp = numSource.toString().padStart(8, '0').slice(-8);
-  const cuitAgente = AGENTE_RETENCION.cuit.replace(/[^0-9]/g, '').padStart(11, '0');
+interface DgrRowFields {
+  razonSocial: string; // 1. max 80
+  cuit: string;        // 2. max 13 (con guiones, o "0" si sin dato)
+  domicilio: string;   // 3. max 120
+  nroIIBB: string;     // 4. max 16 (con guiones, blanco si no inscripto)
+  certificado: string; // 5. max 30
+  fecha: string;       // 6. DD/MM/AAAA (10)
+  baseImponible: string; // 7. (15,2) punto decimal
+  alicuota: string;      // 8. (15,2) punto decimal
+  importeRetenido: string; // 9. (15,2) punto decimal
+  usoDgr: string;        // 10. 0.00
+}
 
-  const baseCents = Math.round(Number(r.baseImponible || 0) * 100)
-    .toString()
-    .padStart(12, '0');
-  const aliCents = Math.round(Number(r.alicuota || 0) * 100)
-    .toString()
-    .padStart(5, '0');
-  const totVal = r.total || r.importeRetenido || 0;
-  const impCents = Math.round(Number(totVal) * 100)
-    .toString()
-    .padStart(12, '0');
+function cleanTsvText(val: unknown, maxLen: number): string {
+  return String(val ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
 
-  const razonSocialFixed = (r.razonSocial || '').padEnd(40, ' ').substring(0, 40);
-  const tipoRegimen =
-    r.taxType === 'CM' || r.tipoImpuesto?.includes('Convenio') ? 'CM ' : 'LOC';
+function formatCuitWithDashes(raw?: string): string {
+  const cleaned = cleanTsvText(raw, 20);
+  if (!cleaned || cleaned === '0' || /^s\/d$/i.test(cleaned) || /^n\/a$/i.test(cleaned)) {
+    return '0';
+  }
+  const digits = cleaned.replace(/[^0-9]/g, '');
+  if (!digits) return '0';
+  if (digits.length === 11) {
+    return `${digits.slice(0, 2)}-${digits.slice(2, 10)}-${digits.slice(10, 11)}`;
+  }
+  return cleaned.slice(0, 13);
+}
 
-  return `${cuitClean}${fechaStr}${ptoVta}${numComp}${cuitAgente}${baseCents}${aliCents}${impCents}${tipoRegimen}${razonSocialFixed}`;
+function formatIIBBValue(
+  rawIIBB: string | undefined,
+  formattedCuit: string,
+  dateStr: string | undefined,
+  fallbackCuitIfEmpty: boolean
+): string {
+  const cleaned = cleanTsvText(rawIIBB, 20);
+  const isEmpty =
+    !cleaned || cleaned === '-' || /^s\/d$/i.test(cleaned) || /^n\/a$/i.test(cleaned);
+
+  if (isEmpty) {
+    if (!fallbackCuitIfEmpty || formattedCuit === '0') return '';
+    const ym = extractYearMonth(dateStr);
+    if (!ym || ym.year >= 2023) {
+      return formattedCuit.slice(0, 16);
+    }
+    return '';
+  }
+
+  // Si está cargado solo con 11 dígitos sin guiones, formatear XX-XXXXXXXX-X
+  const onlyDigits = cleaned.replace(/[^0-9]/g, '');
+  if (cleaned === onlyDigits && onlyDigits.length === 11) {
+    return `${onlyDigits.slice(0, 2)}-${onlyDigits.slice(2, 10)}-${onlyDigits.slice(10, 11)}`;
+  }
+
+  return cleaned.slice(0, 16);
+}
+
+function buildDgrRowFields(
+  r: RetentionRecord,
+  options: { fallbackCuitForIIBB: boolean; numericCertOnly: boolean }
+): DgrRowFields {
+  const dateRaw = r.date || r.fecha;
+  const razonSocial = cleanTsvText(r.razonSocial, 80);
+  const cuit = formatCuitWithDashes(r.cuit);
+  const domicilio = cleanTsvText(r.domicilio || 'San Juan', 120);
+  const nroIIBB = formatIIBBValue(r.nroIIBB, cuit, dateRaw, options.fallbackCuitForIIBB);
+
+  const rawCert = cleanTsvText(r.retentionNumber || r.numeroFormateado || r.id, 30);
+  let certificado = rawCert;
+  if (options.numericCertOnly) {
+    const digitsOnly = rawCert.replace(/[^0-9]/g, '');
+    const parsed = parseInt(digitsOnly, 10);
+    certificado = !isNaN(parsed) && parsed > 0 ? String(parsed) : digitsOnly || String(r.id);
+  }
+  certificado = certificado.slice(0, 30);
+
+  const fecha = formatDateDDMMYYYY(dateRaw);
+  const baseNum = Number(r.baseImponible || 0);
+  const aliNum = Number(r.alicuota || 0);
+  const totNum = Number(r.total ?? r.importeRetenido ?? 0);
+
+  return {
+    razonSocial,
+    cuit,
+    domicilio,
+    nroIIBB,
+    certificado,
+    fecha,
+    baseImponible: (isNaN(baseNum) ? 0 : baseNum).toFixed(2),
+    alicuota: (isNaN(aliNum) ? 0 : aliNum).toFixed(2),
+    importeRetenido: (isNaN(totNum) ? 0 : totNum).toFixed(2),
+    usoDgr: '0.00'
+  };
+}
+
+function serializeDgrTsvLine(fields: DgrRowFields): string {
+  return [
+    fields.razonSocial,
+    fields.cuit,
+    fields.domicilio,
+    fields.nroIIBB,
+    fields.certificado,
+    fields.fecha,
+    fields.baseImponible,
+    fields.alicuota,
+    fields.importeRetenido,
+    fields.usoDgr
+  ].join('\t');
 }
 
 export const TxtDgrModal: React.FC<TxtDgrModalProps> = ({
@@ -86,12 +173,15 @@ export const TxtDgrModal: React.FC<TxtDgrModalProps> = ({
 
   const [selectedYear, setSelectedYear] = useState<number>(currentYear);
   const [selectedMonth, setSelectedMonth] = useState<number>(currentMonth);
+  const [fallbackCuitForIIBB, setFallbackCuitForIIBB] = useState<boolean>(true);
+  const [numericCertOnly, setNumericCertOnly] = useState<boolean>(false);
+  const [previewMode, setPreviewMode] = useState<'table' | 'raw'>('table');
+
   const [remotePeriodRecords, setRemotePeriodRecords] = useState<RetentionRecord[] | null>(null);
   const [remotePeriodKey, setRemotePeriodKey] = useState<string>('');
   const [isLoadingRemote, setIsLoadingRemote] = useState(false);
   const [remoteNote, setRemoteNote] = useState<string>('');
 
-  // Resetear estado remoto al abrir o cambiar de período
   useEffect(() => {
     if (isOpen) {
       setRemoteNote('');
@@ -104,7 +194,6 @@ export const TxtDgrModal: React.FC<TxtDgrModalProps> = ({
     setRemoteNote('');
   }, [selectedYear, selectedMonth]);
 
-  // Años disponibles (años de las retenciones + año actual + 2 años anteriores)
   const availableYears = useMemo(() => {
     const years = new Set<number>([currentYear, currentYear - 1, currentYear - 2]);
     for (const r of retentions) {
@@ -114,7 +203,6 @@ export const TxtDgrModal: React.FC<TxtDgrModalProps> = ({
     return Array.from(years).sort((a, b) => b - a);
   }, [retentions, currentYear]);
 
-  // Último período con registros locales (para acceso rápido si el mes actual está vacío)
   const latestAvailablePeriod = useMemo(() => {
     let best: { year: number; month: number } | null = null;
     for (const r of retentions) {
@@ -131,7 +219,6 @@ export const TxtDgrModal: React.FC<TxtDgrModalProps> = ({
   const hasActiveRemoteData =
     remotePeriodRecords !== null && remotePeriodKey === currentPeriodKey;
 
-  // Filtrar y combinar registros locales + remotos (sin duplicados por retentionNumber)
   const filteredRecords = useMemo(() => {
     const byCertNumber = new Map<string, RetentionRecord>();
 
@@ -151,7 +238,6 @@ export const TxtDgrModal: React.FC<TxtDgrModalProps> = ({
       }
     }
 
-    // Orden cronológico ascendente por fecha y luego número de certificado
     return Array.from(byCertNumber.values()).sort((a, b) => {
       const ymA = extractYearMonth(a.date || a.fecha);
       const ymB = extractYearMonth(b.date || b.fecha);
@@ -162,7 +248,14 @@ export const TxtDgrModal: React.FC<TxtDgrModalProps> = ({
     });
   }, [retentions, selectedYear, selectedMonth, hasActiveRemoteData, remotePeriodRecords]);
 
-  // Totales del período filtrado
+  const formattedRows = useMemo(
+    () =>
+      filteredRecords.map((r) =>
+        buildDgrRowFields(r, { fallbackCuitForIIBB, numericCertOnly })
+      ),
+    [filteredRecords, fallbackCuitForIIBB, numericCertOnly]
+  );
+
   const periodStats = useMemo(() => {
     let totalBase = 0;
     let totalRetenido = 0;
@@ -182,9 +275,11 @@ export const TxtDgrModal: React.FC<TxtDgrModalProps> = ({
     return { totalBase, totalRetenido, countCM, countIIBB };
   }, [filteredRecords]);
 
-  const previewLines = useMemo(() => {
-    return filteredRecords.slice(0, 3).map((r) => buildDgrTxtLine(r));
-  }, [filteredRecords]);
+  const previewRows = useMemo(() => formattedRows.slice(0, 4), [formattedRows]);
+  const previewRawLines = useMemo(
+    () => previewRows.map((row) => serializeDgrTsvLine(row)),
+    [previewRows]
+  );
 
   const periodLabel =
     selectedMonth === 0
@@ -231,13 +326,13 @@ export const TxtDgrModal: React.FC<TxtDgrModalProps> = ({
   };
 
   const handleDownloadTxt = () => {
-    if (filteredRecords.length === 0) {
+    if (formattedRows.length === 0) {
       onShowToast(`No hay retenciones para exportar en ${periodLabel}`, 'info');
       return;
     }
 
-    const lines = filteredRecords.map((r) => buildDgrTxtLine(r));
-    const txtContent = lines.join('\r\n');
+    const lines = formattedRows.map((row) => serializeDgrTsvLine(row));
+    const txtContent = lines.join('\r\n') + '\r\n';
     const blob = new Blob([txtContent], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -253,20 +348,25 @@ export const TxtDgrModal: React.FC<TxtDgrModalProps> = ({
     URL.revokeObjectURL(url);
 
     onClose();
-    onShowToast(`Archivo TXT DGR de ${periodLabel} exportado (${lines.length} registros)`);
+    onShowToast(`TXT DGR San Juan de ${periodLabel} exportado (${lines.length} registros)`);
   };
 
   if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-      <div className="bg-white rounded-2xl shadow-2xl max-w-xl w-full p-6 border border-slate-200 max-h-[90vh] overflow-y-auto">
+      <div className="bg-white rounded-2xl shadow-2xl max-w-3xl w-full p-6 border border-slate-200 max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between pb-3 border-b border-slate-100">
           <div className="flex items-center gap-2">
             <i className="fa-solid fa-file-code text-emerald-600"></i>
-            <h3 className="font-bold text-slate-800 text-sm">
-              Exportar Archivo TXT para DGR San Juan
-            </h3>
+            <div>
+              <h3 className="font-bold text-slate-800 text-sm">
+                Exportar Archivo TXT para DDJJ · DGR San Juan
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Formato oficial delimitado por tabulaciones (10 campos · sin encabezado)
+              </p>
+            </div>
           </div>
           <button
             type="button"
@@ -349,6 +449,35 @@ export const TxtDgrModal: React.FC<TxtDgrModalProps> = ({
                   ))}
                 </select>
               </div>
+            </div>
+
+            {/* OPCIONES DE FORMATO SEGÚN INSTRUCTIVO */}
+            <div className="pt-2 border-t border-slate-200/80 grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-600">
+              <label className="flex items-start gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={fallbackCuitForIIBB}
+                  onChange={(e) => setFallbackCuitForIIBB(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>
+                  Si falta N° IIBB, completar con el CUIT{' '}
+                  <span className="text-slate-400">(Criterio DGR 2023+)</span>
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={numericCertOnly}
+                  onChange={(e) => setNumericCertOnly(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>
+                  N° Certificado solo numérico{' '}
+                  <span className="text-slate-400">(ej: 2948 en vez de RET-002948)</span>
+                </span>
+              </label>
             </div>
 
             {remoteNote && (
@@ -450,22 +579,112 @@ export const TxtDgrModal: React.FC<TxtDgrModalProps> = ({
             )}
           </div>
 
-          {/* VISTA PREVIA DEL ARCHIVO TXT */}
-          <div className="bg-slate-900 text-slate-300 p-3 rounded-xl font-mono text-[10px] space-y-1 overflow-x-auto">
-            <div className="text-slate-400 flex items-center justify-between gap-2">
-              <span>// Vista previa ancho fijo DGR ({periodLabel}):</span>
-              {filteredRecords.length > 3 && (
-                <span className="text-slate-500">Mostrando 3 de {filteredRecords.length}</span>
-              )}
+          {/* VISTA PREVIA DE LAS 10 COLUMNAS DGR */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wider">
+                Vista Previa (10 columnas · Delimitado por tabulaciones)
+              </span>
+              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('table')}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                    previewMode === 'table'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-500 hover:text-slate-700'
+                  }`}
+                >
+                  Columnas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('raw')}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition-colors ${
+                    previewMode === 'raw'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-500 hover:text-slate-700'
+                  }`}
+                >
+                  TXT Crudo
+                </button>
+              </div>
             </div>
-            {previewLines.length > 0 ? (
-              previewLines.map((line, idx) => (
-                <div key={idx} className="text-emerald-400 whitespace-pre">
-                  {line}
-                </div>
-              ))
+
+            {previewMode === 'table' ? (
+              <div className="border border-slate-200 rounded-xl overflow-x-auto bg-white">
+                <table className="w-full text-[10px] border-collapse">
+                  <thead className="bg-slate-800 text-slate-200">
+                    <tr>
+                      <th className="px-2 py-1.5 text-left font-semibold whitespace-nowrap">1. Razón Social</th>
+                      <th className="px-2 py-1.5 text-left font-semibold whitespace-nowrap">2. CUIT</th>
+                      <th className="px-2 py-1.5 text-left font-semibold whitespace-nowrap">3. Domicilio</th>
+                      <th className="px-2 py-1.5 text-left font-semibold whitespace-nowrap">4. N° IIBB</th>
+                      <th className="px-2 py-1.5 text-left font-semibold whitespace-nowrap">5. Certif.</th>
+                      <th className="px-2 py-1.5 text-left font-semibold whitespace-nowrap">6. Fecha</th>
+                      <th className="px-2 py-1.5 text-right font-semibold whitespace-nowrap">7. Base Imp.</th>
+                      <th className="px-2 py-1.5 text-right font-semibold whitespace-nowrap">8. Alíc.</th>
+                      <th className="px-2 py-1.5 text-right font-semibold whitespace-nowrap">9. Retenido</th>
+                      <th className="px-2 py-1.5 text-right font-semibold whitespace-nowrap">10. Uso DGR</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 font-mono">
+                    {previewRows.length > 0 ? (
+                      previewRows.map((row, idx) => (
+                        <tr key={idx} className="hover:bg-slate-50">
+                          <td className="px-2 py-1.5 font-sans font-medium text-slate-800 max-w-[140px] truncate" title={row.razonSocial}>
+                            {row.razonSocial}
+                          </td>
+                          <td className="px-2 py-1.5 whitespace-nowrap text-slate-700">{row.cuit}</td>
+                          <td className="px-2 py-1.5 font-sans text-slate-600 max-w-[130px] truncate" title={row.domicilio}>
+                            {row.domicilio}
+                          </td>
+                          <td className="px-2 py-1.5 whitespace-nowrap text-slate-700">
+                            {row.nroIIBB || <span className="text-slate-300 italic">(blanco)</span>}
+                          </td>
+                          <td className="px-2 py-1.5 whitespace-nowrap text-slate-800 font-semibold">{row.certificado}</td>
+                          <td className="px-2 py-1.5 whitespace-nowrap text-slate-700">{row.fecha}</td>
+                          <td className="px-2 py-1.5 text-right whitespace-nowrap text-slate-700">{row.baseImponible}</td>
+                          <td className="px-2 py-1.5 text-right whitespace-nowrap text-slate-700">{row.alicuota}</td>
+                          <td className="px-2 py-1.5 text-right whitespace-nowrap font-bold text-emerald-700">{row.importeRetenido}</td>
+                          <td className="px-2 py-1.5 text-right whitespace-nowrap text-slate-400">{row.usoDgr}</td>
+                        </tr>
+                      ))
+                    ) : (
+                      <tr>
+                        <td colSpan={10} className="px-3 py-4 text-center text-slate-400 font-sans">
+                          Sin registros para previsualizar en este período.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+                {formattedRows.length > 4 && (
+                  <div className="px-3 py-1 bg-slate-50 border-t border-slate-100 text-[10px] text-slate-500">
+                    Mostrando 4 de {formattedRows.length} registros del período.
+                  </div>
+                )}
+              </div>
             ) : (
-              <div className="text-slate-500">Sin registros para previsualizar en este período.</div>
+              <div className="bg-slate-900 text-slate-300 p-3 rounded-xl font-mono text-[10px] space-y-1 overflow-x-auto">
+                <div className="text-slate-400 flex items-center justify-between gap-2">
+                  <span>// Vista previa TXT delimitado por TAB (\t) ({periodLabel}):</span>
+                  {formattedRows.length > 4 && (
+                    <span className="text-slate-500">Mostrando 4 de {formattedRows.length}</span>
+                  )}
+                </div>
+                {previewRawLines.length > 0 ? (
+                  previewRawLines.map((line, idx) => (
+                    <div key={idx} className="text-emerald-400 whitespace-pre">
+                      {line}
+                    </div>
+                  ))
+                ) : (
+                  <div className="text-slate-500">
+                    Sin registros para previsualizar en este período.
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -486,11 +705,11 @@ export const TxtDgrModal: React.FC<TxtDgrModalProps> = ({
             <button
               type="button"
               onClick={handleDownloadTxt}
-              disabled={filteredRecords.length === 0}
+              disabled={formattedRows.length === 0}
               className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-xl font-bold text-xs shadow-md flex items-center gap-1.5"
             >
               <i className="fa-solid fa-download"></i>
-              <span>Descargar TXT ({filteredRecords.length})</span>
+              <span>Descargar TXT ({formattedRows.length})</span>
             </button>
           </div>
         </div>
