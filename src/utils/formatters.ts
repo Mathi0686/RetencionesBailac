@@ -99,6 +99,56 @@ export const formatDateAR = (isoString?: string): string => {
   }
 };
 
+export const extractYearMonth = (
+  dateValue?: string
+): { year: number; month: number; day: number } | null => {
+  if (!dateValue) return null;
+  const raw = String(dateValue).trim();
+
+  // Formato ISO YYYY-MM-DD (sin conversión horaria para evitar corrimientos de día)
+  const isoMatch = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    const year = parseInt(isoMatch[1], 10);
+    const month = parseInt(isoMatch[2], 10);
+    const day = parseInt(isoMatch[3], 10);
+    if (year > 1900 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { year, month, day };
+    }
+  }
+
+  // Formato DD/MM/YYYY
+  const arMatch = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (arMatch) {
+    const day = parseInt(arMatch[1], 10);
+    const month = parseInt(arMatch[2], 10);
+    const year = parseInt(arMatch[3], 10);
+    if (year > 1900 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return { year, month, day };
+    }
+  }
+
+  const parsed = new Date(raw);
+  if (!isNaN(parsed.getTime())) {
+    return {
+      year: parsed.getFullYear(),
+      month: parsed.getMonth() + 1,
+      day: parsed.getDate()
+    };
+  }
+
+  return null;
+};
+
+// Siempre devuelve 10 caracteres exactos DD/MM/AAAA (requerido por ancho fijo DGR)
+export const formatDateDDMMYYYY = (dateValue?: string): string => {
+  const parts = extractYearMonth(dateValue);
+  if (!parts) return '00/00/0000';
+  const dd = String(parts.day).padStart(2, '0');
+  const mm = String(parts.month).padStart(2, '0');
+  const yyyy = String(parts.year).padStart(4, '0');
+  return `${dd}/${mm}/${yyyy}`;
+};
+
 // --- GENERADOR DE NOMBRE DE ARCHIVO PDF ---
 // Formato: RET-002948_Maquinarias_e_Insumos_Andinos_S_A.pdf
 export const formatPdfFilename = (numberStr?: string, supplierName?: string): string => {

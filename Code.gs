@@ -348,7 +348,7 @@ function doPost(e) {
 
 /**
  * Función para LEER datos (GET)
- * Sirve para sincronizar sujetos y para REIMPRIMIR por número de fila
+ * Sirve para sincronizar sujetos, consultar por período (Mes/Año) y REIMPRIMIR por número de fila
  */
 function doGet(e) {
   try {
@@ -381,6 +381,69 @@ function doGet(e) {
 
       return ContentService.createTextOutput(JSON.stringify({ "status": "success", "retention": retention }))
         .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // CASO 1B: CONSULTAR COMPROBANTES POR PERÍODO (MES / AÑO PARA TXT DGR)
+    if (e && e.parameter && e.parameter.action === 'getByPeriod') {
+      var targetYear = parseInt(e.parameter.year, 10);
+      var targetMonth = parseInt(e.parameter.month || '0', 10); // 0 = todos los meses del año
+      if (isNaN(targetYear) || targetYear < 2000) {
+        throw new Error("Año inválido para consultar período");
+      }
+
+      var tz = Session.getScriptTimeZone() || 'America/Argentina/San_Juan';
+      var allRows = sheet.getDataRange().getValues();
+      var periodRetentions = [];
+
+      for (var r = 1; r < allRows.length; r++) {
+        var rRow = allRows[r];
+        if (!rRow[0] || !rRow[1]) continue;
+
+        var isoDateStr = '';
+        if (Object.prototype.toString.call(rRow[1]) === '[object Date]' && !isNaN(rRow[1].getTime())) {
+          isoDateStr = Utilities.formatDate(rRow[1], tz, 'yyyy-MM-dd');
+        } else {
+          var parsedD = new Date(rRow[1]);
+          if (!isNaN(parsedD.getTime())) {
+            isoDateStr = Utilities.formatDate(parsedD, tz, 'yyyy-MM-dd');
+          } else {
+            var strVal = String(rRow[1]).trim();
+            var mIso = strVal.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+            if (mIso) {
+              isoDateStr = mIso[1] + '-' + ('0' + mIso[2]).slice(-2) + '-' + ('0' + mIso[3]).slice(-2);
+            }
+          }
+        }
+
+        if (!isoDateStr) continue;
+        var dateParts = isoDateStr.split('-');
+        var rowYear = parseInt(dateParts[0], 10);
+        var rowMonth = parseInt(dateParts[1], 10);
+
+        if (rowYear === targetYear && (targetMonth === 0 || rowMonth === targetMonth)) {
+          periodRetentions.push({
+            retentionNumber: String(rRow[0]),
+            date: isoDateStr,
+            razonSocial: String(rRow[2] || ''),
+            cuit: String(rRow[3] || ''),
+            nroIIBB: String(rRow[4] || ''),
+            domicilio: String(rRow[5] || ''),
+            taxType: rRow[6] || 'CM',
+            nroFactura: String(rRow[7] || ''),
+            baseImponible: parseFloat(rRow[8]) || 0,
+            alicuota: parseFloat(rRow[9]) || 0,
+            total: parseFloat(rRow[10]) || 0,
+            observaciones: String(rRow[11] || ''),
+            sheetRow: r + 1
+          });
+        }
+      }
+
+      return ContentService.createTextOutput(JSON.stringify({
+        "status": "success",
+        "period": { "year": targetYear, "month": targetMonth },
+        "retentions": periodRetentions
+      })).setMimeType(ContentService.MimeType.JSON);
     }
 
     // CASO 2: SINCRONIZAR SUJETOS (Comportamiento actual)

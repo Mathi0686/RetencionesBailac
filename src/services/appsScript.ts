@@ -397,3 +397,80 @@ export async function fetchRecentRowsFromSheets(
     nextCorrelative: retentions.length > 0 ? maxFoundId + 1 : currentNextId
   };
 }
+
+function mapRemoteRetentionItem(
+  ret: Record<string, unknown>,
+  fallbackRowNum?: number
+): RetentionRecord {
+  const retentionNumber = String(ret.retentionNumber || '');
+  const numericId = parseInt(retentionNumber.replace(/[^0-9]/g, ''), 10) || Date.now();
+  const rawDate = ret.date ? String(ret.date) : '';
+  const isoDateMatch = rawDate.match(/^(\d{4}-\d{2}-\d{2})/);
+  const isoDate = isoDateMatch
+    ? isoDateMatch[1]
+    : rawDate
+    ? new Date(rawDate).toISOString().split('T')[0]
+    : new Date().toISOString().split('T')[0];
+  const taxType = ret.taxType === 'IIBB' ? 'IIBB' : 'CM';
+  const sheetRow = typeof ret.sheetRow === 'number' ? ret.sheetRow : fallbackRowNum ?? null;
+
+  return {
+    id: numericId,
+    retentionNumber,
+    numeroFormateado: retentionNumber,
+    date: isoDate,
+    fecha: isoDate,
+    cuit: String(ret.cuit || ''),
+    razonSocial: String(ret.razonSocial || ''),
+    nroIIBB: String(ret.nroIIBB || ''),
+    domicilio: String(ret.domicilio || ''),
+    taxType,
+    tipoImpuesto: taxType === 'IIBB' ? 'IIBB Local (San Juan)' : 'Convenio Multilateral (CM)',
+    nroFactura: String(ret.nroFactura || ''),
+    facturaOrigen: String(ret.nroFactura || ''),
+    baseImponible: Number(ret.baseImponible) || 0,
+    alicuota: Number(ret.alicuota) || 0,
+    total: Number(ret.total) || 0,
+    importeRetenido: Number(ret.total) || 0,
+    observaciones: String(ret.observaciones || ''),
+    syncedWithSheets: true,
+    sheetRow,
+    timestamp: new Date().toISOString()
+  };
+}
+
+export async function fetchRetentionsByPeriodFromSheets(
+  googleSheetUrl: string,
+  year: number,
+  month: number // 0 = todos los meses
+): Promise<{
+  supported: boolean;
+  retentions: RetentionRecord[];
+}> {
+  if (!googleSheetUrl || !googleSheetUrl.startsWith('http')) {
+    throw new Error('URL de Google Apps Script no configurada.');
+  }
+  const sep = googleSheetUrl.includes('?') ? '&' : '?';
+  const url = `${googleSheetUrl}${sep}action=getByPeriod&year=${year}&month=${month}&_t=${Date.now()}`;
+  const data = await getJsonFromAppsScript<{
+    status?: string;
+    retentions?: Record<string, unknown>[];
+    subjects?: unknown[];
+    error?: string;
+  }>(url, 30000);
+
+  if (data.error) {
+    throw new Error(data.error);
+  }
+
+  // Si el Web App todavía tiene una versión sin "getByPeriod", devuelve { subjects: [...] }
+  if (data.status !== 'success' || !Array.isArray(data.retentions)) {
+    return { supported: false, retentions: [] };
+  }
+
+  return {
+    supported: true,
+    retentions: data.retentions.map((item) => mapRemoteRetentionItem(item))
+  };
+}
+

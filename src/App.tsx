@@ -3,6 +3,7 @@ import appsScriptCode from '../Code.gs?raw';
 import { ConfirmEmissionModal } from './components/ConfirmEmissionModal';
 import { EmailRecipientsCard } from './components/EmailRecipientsCard';
 import { RecoveryBanner } from './components/RecoveryBanner';
+import { TxtDgrModal } from './components/TxtDgrModal';
 import {
   ACCESS_PASSWORD,
   AGENTE_RETENCION,
@@ -1052,54 +1053,6 @@ export default function App() {
         setIsBatchExporting(false);
       }
     }, 150);
-  };
-
-  // Exportar TXT DGR San Juan
-  const handleGenerateTxtDgr = () => {
-    if (retentions.length === 0) {
-      showToast('No hay retenciones en el historial para generar el archivo TXT', 'info');
-      return;
-    }
-
-    const lines = retentions.map((r) => {
-      const cuitClean = (r.cuit || '').replace(/[^0-9]/g, '').padStart(11, '0').substring(0, 11);
-      const fechaStr = formatDateAR(r.date || r.fecha);
-      const ptoVta = '0001';
-      const numComp = r.id.toString().padStart(8, '0');
-      const cuitAgente = AGENTE_RETENCION.cuit.replace(/[^0-9]/g, '').padStart(11, '0');
-
-      const baseCents = Math.round(Number(r.baseImponible) * 100)
-        .toString()
-        .padStart(12, '0');
-      const aliCents = Math.round(Number(r.alicuota) * 100)
-        .toString()
-        .padStart(5, '0');
-      const totVal = r.total || r.importeRetenido || 0;
-      const impCents = Math.round(Number(totVal) * 100)
-        .toString()
-        .padStart(12, '0');
-
-      const razonSocialFixed = (r.razonSocial || '').padEnd(40, ' ').substring(0, 40);
-      const tipoRegimen =
-        r.taxType === 'CM' || r.tipoImpuesto?.includes('Convenio') ? 'CM ' : 'LOC';
-
-      return `${cuitClean}${fechaStr}${ptoVta}${numComp}${cuitAgente}${baseCents}${aliCents}${impCents}${tipoRegimen}${razonSocialFixed}`;
-    });
-
-    const txtContent = lines.join('\r\n');
-    const blob = new Blob([txtContent], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    a.href = url;
-    a.download = `RETENCIONES_DGR_SAN_JUAN_${dateStr}.txt`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-
-    setShowTxtModal(false);
-    showToast(`Archivo TXT DGR exportado (${lines.length} registros)`);
   };
 
   const handleSaveCorrelative = (e: React.FormEvent) => {
@@ -2413,85 +2366,15 @@ export default function App() {
           </div>
         )}
 
-        {/* MODAL 4: EXPORTAR TXT DGR SAN JUAN */}
-        {showTxtModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-            <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full p-6 border border-slate-200">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <div className="flex items-center gap-2">
-                  <i className="fa-solid fa-file-code text-emerald-600"></i>
-                  <h3 className="font-bold text-slate-800 text-sm">
-                    Exportar Archivo TXT para DGR San Juan
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowTxtModal(false)}
-                  className="text-slate-400 hover:text-slate-600"
-                >
-                  <i className="fa-solid fa-xmark"></i>
-                </button>
-              </div>
-
-              <div className="py-4 space-y-4 text-xs">
-                <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-emerald-900 leading-relaxed">
-                  <p className="font-bold mb-1">
-                    <i className="fa-solid fa-circle-check mr-1 text-emerald-600"></i>
-                    Formato oficial de ancho fijo para aplicativo de DGR San Juan:
-                  </p>
-                  <p>
-                    El archivo contendrá los <strong>{retentions.length}</strong> comprobantes
-                    actualmente emitidos en el historial, formateados con CUITs limpios a 11 dígitos,
-                    fechas en formato DD/MM/AAAA, importes a 12 caracteres y Razón Social a 40
-                    caracteres.
-                  </p>
-                </div>
-
-                <div className="bg-slate-900 text-slate-300 p-3 rounded-xl font-mono text-[10px] space-y-1 overflow-x-auto">
-                  <div className="text-slate-500">// Formato de registro:</div>
-                  <div className="text-emerald-400">
-                    {retentions[0]
-                      ? `${(retentions[0].cuit || '').replace(/[^0-9]/g, '').padStart(11, '0')}${formatDateAR(
-                          retentions[0].date || retentions[0].fecha
-                        )}0001${retentions[0].id.toString().padStart(8, '0')}30711550409${Math.round(
-                          retentions[0].baseImponible * 100
-                        )
-                          .toString()
-                          .padStart(12, '0')}${Math.round(retentions[0].alicuota * 100)
-                          .toString()
-                          .padStart(5, '0')}${Math.round(
-                          (retentions[0].total || retentions[0].importeRetenido || 0) * 100
-                        )
-                          .toString()
-                          .padStart(12, '0')}CM ${(retentions[0].razonSocial || '').substring(
-                          0,
-                          30
-                        )}...`
-                      : 'No hay comprobantes cargados.'}
-                  </div>
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowTxtModal(false)}
-                  className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-semibold text-xs"
-                >
-                  Cerrar
-                </button>
-                <button
-                  type="button"
-                  onClick={handleGenerateTxtDgr}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs shadow-md flex items-center gap-1.5"
-                >
-                  <i className="fa-solid fa-download"></i>
-                  <span>Descargar TXT DGR San Juan</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+        {/* MODAL 4: EXPORTAR TXT DGR SAN JUAN (POR MES Y AÑO) */}
+        <TxtDgrModal
+          isOpen={showTxtModal}
+          onClose={() => setShowTxtModal(false)}
+          retentions={retentions}
+          googleSheetUrl={googleSheetUrl}
+          onShowToast={showToast}
+          onOpenGasCode={() => setShowGasCodeModal(true)}
+        />
 
         {/* MODAL 5: CÓDIGO GOOGLE APPS SCRIPT ACTUALIZADO */}
         {showGasCodeModal && (
